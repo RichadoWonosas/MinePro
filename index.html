@@ -1,0 +1,868 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MinePro</title>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Vue 3 -->
+    <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+    
+    <!-- fflate & FileSaver -->
+    <script src="https://cdn.jsdelivr.net/npm/fflate@0.8.2/umd/index.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/FileSaver.js/2.0.5/FileSaver.min.js"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;700&display=swap');
+        @import url('https://fonts.googleapis.com/css2?family=VT323&display=swap');
+        
+        body {
+            font-family: 'Noto Sans SC', sans-serif;
+            background-color: #111827; /* gray-900 */
+            color: #e5e7eb;
+            background-image: radial-gradient(#1f2937 1px, transparent 1px);
+            background-size: 20px 20px;
+        }
+
+        .no-context-menu {
+            -webkit-touch-callout: none;
+            -webkit-user-select: none;
+            -khtml-user-select: none;
+            -moz-user-select: none;
+            -ms-user-select: none;
+            user-select: none;
+        }
+
+        .game-board {
+            display: grid;
+            gap: 0; 
+            background-color: #374151;
+            border: 4px solid #4b5563;
+            box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.5);
+            margin: 0 auto;
+            
+            /* CSS 变量 */
+            --bg-covered: none;
+            --bg-uncovered: none;
+            --board-w: 100%;
+            --board-h: 100%;
+            --uncovered-opacity: 1; 
+        }
+
+        .cell {
+            width: 25px;
+            height: 25px;
+            position: relative;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-weight: bold;
+            font-size: 16px;
+            z-index: 1; 
+            overflow: hidden; 
+            background-color: #9ca3af; 
+            border: 1px solid rgba(0,0,0,0.1); 
+            box-sizing: border-box; 
+        }
+
+        .cell.covered {
+            background-image: var(--bg-covered);
+            background-size: var(--board-w) var(--board-h);
+            background-repeat: no-repeat;
+            box-shadow: inset 2px 2px 0px rgba(255,255,255,0.4), inset -2px -2px 0px rgba(0,0,0,0.4);
+            border: none; 
+        }
+
+        .cell.opened, .cell.show-uncovered {
+            background-color: #222222; 
+            box-shadow: none;
+            border: 1px solid rgba(100,100,100,0.3); 
+        }
+        
+        .cell.exploded {
+            background-color: #ef4444 !important; 
+            background-image: none !important;
+            box-shadow: none;
+            border: 1px solid rgba(0,0,0,0.2);
+        }
+
+        .cell.wrong-flag {
+            background-color: #fcd34d !important; 
+            background-image: none !important;
+            box-shadow: none;
+        }
+        .cell.wrong-flag::after {
+            content: "❌";
+            position: absolute;
+            top: 50%; left: 50%;
+            transform: translate(-50%, -50%);
+            font-size: 18px;
+            opacity: 0.8;
+            pointer-events: none;
+        }
+
+        .cell.has-uncovered-img.opened::before,
+        .cell.has-uncovered-img.show-uncovered::before {
+            content: "";
+            position: absolute;
+            top: 0; left: 0; right: 0; bottom: 0;
+            z-index: -1; 
+            background-image: var(--bg-uncovered);
+            background-size: var(--board-w) var(--board-h);
+            background-repeat: no-repeat;
+            background-position: inherit; 
+            opacity: var(--uncovered-opacity);
+            transition: opacity 0.5s ease;
+        }
+
+        .cell.exploded::before, .cell.wrong-flag::before {
+            display: none !important;
+        }
+
+        .num-1 { color: #67e8f9; }
+        .num-2 { color: #86efac; }
+        .num-3 { color: #fca5a5; }
+        .num-4 { color: #c4b5fd; }
+        .num-5 { color: #fcd34d; }
+        .num-6 { color: #2dd4bf; }
+        .num-7 { color: #e879f9; }
+        .num-8 { color: #9ca3af; }
+
+        .mine { 
+            color: red; 
+            filter: drop-shadow(0 0 2px rgba(0,0,0,0.5));
+            font-size: 18px;
+        }
+        .flag { color: #fcd34d; }
+        
+        .lcd-text {
+            font-family: 'VT323', monospace;
+            font-size: 28px;
+            letter-spacing: 2px;
+            color: #ef4444;
+            text-shadow: 0 0 5px rgba(239, 68, 68, 0.5);
+            line-height: 1;
+        }
+
+        /* Modal Animation */
+        .modal-enter-active, .modal-leave-active { transition: opacity 0.2s ease; }
+        .modal-enter-from, .modal-leave-to { opacity: 0; }
+        .modal-enter-active .modal-content, .modal-leave-active .modal-content { transition: transform 0.2s ease; }
+        .modal-enter-from .modal-content, .modal-leave-to .modal-content { transform: scale(0.95); }
+    </style>
+</head>
+<body>
+
+<div id="app" class="min-h-screen flex flex-col p-4 relative">
+    
+    <!-- 确认模态框 -->
+    <transition name="modal">
+        <div v-if="showConfirmModal" class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
+            <div class="modal-content bg-gray-800 rounded-xl border border-gray-600 shadow-2xl max-w-md w-full p-6 text-center">
+                <div class="text-3xl mb-4">⚠️</div>
+                <h3 class="text-xl font-bold text-white mb-2">确认操作</h3>
+                <p class="text-gray-300 mb-6 text-sm leading-relaxed">
+                    修改难度或谜题将自动<span class="text-red-400 font-bold">清空导入的谜题（固定雷）及所有皮肤</span>。<br>请确认是否继续：
+                </p>
+                <div class="flex gap-3 justify-center">
+                    <button @click="cancelAction" class="px-5 py-2 rounded-lg bg-gray-600 hover:bg-gray-500 text-white font-medium transition">
+                        取消
+                    </button>
+                    <button @click="confirmAction" class="px-5 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-white font-bold shadow-lg transition">
+                        确认并继续
+                    </button>
+                </div>
+            </div>
+        </div>
+    </transition>
+
+    <header class="flex flex-wrap justify-between items-center mb-8 px-4 py-3 bg-gray-800/80 backdrop-blur rounded-xl border border-gray-700 shadow-lg">
+        <h1 class="text-3xl font-bold text-blue-400 tracking-wider flex items-center gap-2">
+            <span>💣</span> MinePro
+        </h1>
+        <button @click="handleToggleEditor" :class="isEditorMode ? 'bg-purple-600 ring-2 ring-purple-400 animate-pulse' : 'bg-gray-700 hover:bg-gray-600'" class="px-5 py-2 rounded-lg text-sm transition font-medium border border-gray-600 shadow-md">
+            {{ isEditorMode ? '🎨 退出出题模式' : '🛠️ 进入出题/制作模式' }}
+        </button>
+    </header>
+
+    <div class="flex flex-col lg:flex-row gap-8 justify-center items-start flex-grow max-w-7xl mx-auto w-full">
+        
+        <!-- 左侧设置栏 -->
+        <aside class="w-full lg:w-80 flex flex-col gap-6 order-2 lg:order-1 shrink-0">
+            
+            <!-- 自定义设置面板 -->
+            <div v-if="currentDifficulty === 'custom'" class="bg-gray-800 p-5 rounded-xl border border-gray-700 shadow-xl">
+                <h3 class="font-bold mb-4 text-yellow-400 flex items-center gap-2 border-b border-gray-700 pb-2">
+                    <span>📐</span> 自定义规则
+                </h3>
+                <div class="space-y-4">
+                    <div class="grid grid-cols-2 gap-4">
+                        <div>
+                            <label class="block text-xs text-gray-400 mb-1 uppercase tracking-wider">行数 (Rows)</label>
+                            <input type="number" v-model.number="customConfig.rows" class="w-full bg-gray-900 border border-gray-600 rounded-lg p-2 text-sm text-white focus:border-blue-500 focus:ring-1 focus:ring-blue-500 outline-none transition shadow-inner">
+                        </div>
+                        <div>
+                            <label class="block text-xs text-gray-400 mb-1 uppercase tracking-wider">列数 (Cols)</label>
+                            <input type="number" v-model.number="customConfig.cols" class="w-full bg-gray-900 border border-gray-600 rounded-lg p-2 text-sm text-white focus:border-blue-500 focus:ring-1 focus:ring-blue-500 outline-none transition shadow-inner">
+                        </div>
+                    </div>
+                    <div>
+                        <label class="block text-xs text-gray-400 mb-1 uppercase tracking-wider">雷数 (Mines)</label>
+                        <input type="number" v-model.number="customConfig.mines" class="w-full bg-gray-900 border border-gray-600 rounded-lg p-2 text-sm text-white focus:border-blue-500 focus:ring-1 focus:ring-blue-500 outline-none transition shadow-inner">
+                    </div>
+                </div>
+                <div class="text-xs text-gray-500 mt-3 space-y-1 bg-gray-900/50 p-2 rounded border border-gray-700/50">
+                    <p>• 最小 9x9, 最大 1000格</p>
+                    <p>• 短边 ≥ 长边/3</p>
+                    <p>• 雷数限制: 10 ~ 92.8%</p>
+                </div>
+                <button @click="handleApplyCustom" class="mt-4 w-full bg-blue-600 hover:bg-blue-500 text-white text-sm font-bold py-2 rounded-lg shadow-lg transition active:translate-y-0.5">应用设置</button>
+            </div>
+
+            <!-- 背景图管理 (已移除皮肤导入导出按钮) -->
+            <div class="bg-gray-800 p-5 rounded-xl border border-gray-700 shadow-xl">
+                <h3 class="font-bold mb-4 text-green-400 flex items-center gap-2 border-b border-gray-700 pb-2">
+                    <span>🖼️</span> 皮肤配置
+                </h3>
+                
+                <div class="space-y-4">
+                    <!-- Covered -->
+                    <div class="bg-gray-700/30 p-3 rounded-lg border border-gray-700">
+                        <div class="flex justify-between items-center mb-2 h-6">
+                            <span class="text-sm font-medium text-gray-300">未点开 (Covered)</span>
+                            <div class="flex gap-2">
+                                <button v-if="imageUrls.covered" @click="clearSkin('covered')" class="text-xs bg-red-900/50 hover:bg-red-800/50 text-red-400 px-2 py-0.5 rounded border border-red-700/50 transition">
+                                    🗑️ 清除
+                                </button>
+                                <span v-if="imageUrls.covered" class="text-xs bg-green-900/50 text-green-400 px-2 py-0.5 rounded border border-green-700/50">✅ 已加载</span>
+                                <span v-else class="text-xs bg-gray-700 text-gray-400 px-2 py-0.5 rounded">未设置</span>
+                            </div>
+                        </div>
+                        <input type="file" accept="image/*" @change="handleImageUpload('covered', $event)" class="block w-full text-xs text-gray-400 file:mr-2 file:py-1.5 file:px-3 file:rounded-md file:border-0 file:text-xs file:font-semibold file:bg-gray-600 file:text-white hover:file:bg-gray-500 transition cursor-pointer"/>
+                    </div>
+                    
+                    <!-- Uncovered -->
+                    <div class="bg-gray-700/30 p-3 rounded-lg border border-gray-700">
+                        <div class="flex justify-between items-center mb-2 h-6">
+                            <span class="text-sm font-medium text-gray-300">已点开 (Uncovered)</span>
+                            <div class="flex gap-2">
+                                <button v-if="imageUrls.uncovered" @click="clearSkin('uncovered')" class="text-xs bg-red-900/50 hover:bg-red-800/50 text-red-400 px-2 py-0.5 rounded border border-red-700/50 transition">
+                                    🗑️ 清除
+                                </button>
+                                <span v-if="imageUrls.uncovered" class="text-xs bg-green-900/50 text-green-400 px-2 py-0.5 rounded border border-green-700/50">✅ 已加载</span>
+                                <span v-else class="text-xs bg-gray-700 text-gray-400 px-2 py-0.5 rounded">未设置</span>
+                            </div>
+                        </div>
+                        <input type="file" accept="image/*" @change="handleImageUpload('uncovered', $event)" class="block w-full text-xs text-gray-400 file:mr-2 file:py-1.5 file:px-3 file:rounded-md file:border-0 file:text-xs file:font-semibold file:bg-gray-600 file:text-white hover:file:bg-gray-500 transition cursor-pointer"/>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 谜题管理 -->
+            <div class="bg-gray-800 p-5 rounded-xl border border-gray-700 shadow-xl">
+                <h3 class="font-bold mb-4 text-purple-400 flex items-center gap-2 border-b border-gray-700 pb-2">
+                    <span>🧩</span> 谜题交换
+                </h3>
+                
+                <div v-if="hasFixedMines" class="mb-3">
+                    <button @click="clearPuzzle" class="w-full bg-red-600 hover:bg-red-500 text-white text-xs font-bold py-2 rounded-lg shadow transition flex items-center justify-center gap-1">
+                        🗑️ 清除当前谜题 (固定雷)
+                    </button>
+                    <p class="text-xs text-gray-500 mt-1 text-center">将同时清除所有皮肤</p>
+                </div>
+
+                <div class="flex gap-2">
+                    <button @click="exportPuzzle" class="flex-1 bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold py-2.5 rounded-lg shadow transition active:scale-95">导出谜题 (.swpr)</button>
+                    <label class="flex-1 bg-gray-600 hover:bg-gray-500 text-white text-xs font-bold py-2.5 rounded-lg shadow text-center cursor-pointer transition active:scale-95 border border-gray-500">
+                        导入谜题
+                        <input type="file" accept=".swpr" @change="importPuzzle" class="hidden">
+                    </label>
+                </div>
+            </div>
+
+        </aside>
+
+        <!-- 游戏区域 -->
+        <main class="flex-grow flex flex-col items-center order-1 lg:order-2 w-full">
+            
+            <div class="mb-6 w-full max-w-xs">
+                <div class="relative">
+                    <select v-model="currentDifficulty" @change="handleChangeDifficulty" :disabled="isPlaying || isEditorMode" class="w-full appearance-none bg-gray-800 text-white border border-gray-600 hover:border-blue-500 px-4 py-3 rounded-xl shadow-lg focus:outline-none focus:ring-2 focus:ring-blue-500 transition font-medium text-center cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed">
+                        <option value="easy">🌟 简单 (9x9, 10雷)</option>
+                        <option value="medium">🔥 中等 (16x16, 40雷)</option>
+                        <option value="hard">💀 困难 (16x30, 99雷)</option>
+                        <option value="custom">🛠️ 自定义</option>
+                    </select>
+                    <div class="pointer-events-none absolute inset-y-0 right-0 flex items-center px-3 text-gray-400">
+                        <svg class="fill-current h-4 w-4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path d="M9.293 12.95l.707.707L15.657 8l-1.414-1.414L10 10.828 5.757 6.586 4.343 8z"/></svg>
+                    </div>
+                </div>
+            </div>
+
+            <div v-if="isEditorMode" class="mb-6 bg-purple-900/60 border border-purple-500/50 text-purple-200 px-6 py-3 rounded-xl text-center shadow-lg backdrop-blur-sm animate-pulse max-w-xl">
+                <div class="font-bold text-lg mb-1">✨ 正在制作模式 ✨</div>
+                <div class="text-sm opacity-90">左键点击网格放置/移除 <span class="text-red-400 font-bold">固定雷</span>。<br>配置完成后点击左侧“导出谜题”分享给好友。</div>
+            </div>
+
+            <div class="flex flex-col items-center bg-gray-800/80 p-8 rounded-2xl border border-gray-700 shadow-2xl backdrop-blur-sm">
+                
+                <div class="bg-gray-900 p-3 rounded-xl shadow-[inset_0_2px_4px_rgba(0,0,0,0.6)] border-b-2 border-r-2 border-white/10 border-t-2 border-l-2 border-black/30 mb-6 flex items-center justify-between gap-8 min-w-[300px]">
+                    <div class="bg-black px-4 py-2 border border-gray-700 rounded shadow-[inset_0_0_10px_rgba(255,0,0,0.1)]">
+                        <div class="lcd-text min-w-[3ch] text-right">{{ String(remainingMines).padStart(3, '0') }}</div>
+                    </div>
+
+                    <button @click="resetGame" class="w-12 h-12 flex items-center justify-center bg-gray-300 hover:bg-gray-200 active:bg-gray-400 border-t-4 border-l-4 border-white border-b-4 border-r-4 border-gray-500 active:border-t-gray-500 active:border-l-gray-500 active:border-b-white active:border-r-white rounded transition-transform active:scale-95" title="重置游戏">
+                        <span class="text-2xl filter drop-shadow-sm transform translate-y-[-1px]">
+                            {{ isEditorMode ? '🛠️' : (gameStatus === 'lost' ? '😵' : (gameStatus === 'won' ? '😎' : '🙂')) }}
+                        </span>
+                    </button>
+
+                    <div class="bg-black px-4 py-2 border border-gray-700 rounded shadow-[inset_0_0_10px_rgba(255,0,0,0.1)]">
+                        <div class="lcd-text min-w-[3ch] text-right">{{ String(timeElapsed).padStart(3, '0') }}</div>
+                    </div>
+                </div>
+
+                <div v-if="gameStatus === 'won'" class="mb-4 text-2xl font-bold text-green-400 animate-bounce drop-shadow-[0_2px_4px_rgba(0,0,0,0.8)]">
+                    🎉 恭喜获胜!
+                </div>
+                <div v-if="gameStatus === 'lost'" class="mb-4 text-2xl font-bold text-red-500 animate-shake drop-shadow-[0_2px_4px_rgba(0,0,0,0.8)]">
+                    💥 游戏结束!
+                </div>
+
+                <div 
+                    class="game-board no-context-menu" 
+                    @contextmenu.prevent
+                    :style="boardStyles"
+                >
+                    <div 
+                        v-for="(cell, index) in grid" 
+                        :key="index"
+                        class="cell"
+                        :class="getCellClass(cell)"
+                        :style="getCellPosStyle(cell)"
+                        @mousedown="checkChord(cell, $event)"
+                        @click="handleLeftClick(cell)"
+                        @contextmenu.prevent="handleRightClick(cell)"
+                    >
+                        <span v-if="isEditorMode && cell.isFixedMine" class="text-red-500 text-xs">🔴</span>
+                        
+                        <template v-else>
+                            <span v-if="cell.isFlagged && !cell.isOpen" class="filter drop-shadow-md text-sm">🚩</span>
+                            
+                            <template v-if="cell.isOpen">
+                                <span v-if="cell.isMine" class="mine">💣</span>
+                                <span v-else-if="cell.adjacentMines > 0" :class="`num-${cell.adjacentMines}`">
+                                    {{ cell.adjacentMines }}
+                                </span>
+                            </template>
+                        </template>
+                    </div>
+                </div>
+
+                <div class="flex gap-4 mt-6" v-if="imageUrls.covered || (gameStatus === 'won' && imageUrls.uncovered)">
+                    <button 
+                        v-if="imageUrls.covered" 
+                        @click="saveImage('covered')"
+                        class="bg-blue-600 hover:bg-blue-500 text-white text-sm font-bold px-4 py-2 rounded-lg shadow-lg transition active:scale-95 flex items-center gap-2"
+                    >
+                        <span>💾</span> 保存题面图片
+                    </button>
+                    <button 
+                        v-if="gameStatus === 'won' && imageUrls.uncovered" 
+                        @click="saveImage('uncovered')"
+                        class="bg-green-600 hover:bg-green-500 text-white text-sm font-bold px-4 py-2 rounded-lg shadow-lg transition active:scale-95 flex items-center gap-2"
+                    >
+                        <span>🖼️</span> 保存谜底图片
+                    </button>
+                </div>
+
+            </div>
+        </main>
+    </div>
+
+</div>
+
+<script>
+    const { createApp, ref, reactive, computed, onMounted, onUnmounted, watch } = Vue;
+
+    createApp({
+        setup() {
+            const GRID_SIZE = 25;
+            const SECRET_PASS = "SUPER_SECRET_MINESWEEPER_KEY_2024";
+
+            const currentDifficulty = ref('easy');
+            const previousDifficulty = ref('easy'); 
+            const customConfig = reactive({ rows: 20, cols: 20, mines: 50 });
+            
+            const rows = ref(9);
+            const cols = ref(9);
+            const totalMines = ref(10);
+            const grid = ref([]);
+            const gameStatus = ref('idle');
+            const isEditorMode = ref(false);
+            const startTime = ref(0);
+            const nowTime = ref(0);
+            const timerInterval = ref(null);
+            const ignoreInput = ref(false);
+
+            // Modal State
+            const showConfirmModal = ref(false);
+            const pendingAction = ref(null);
+
+            const imageUrls = reactive({ covered: null, uncovered: null });
+            const imageFiles = reactive({ covered: null, uncovered: null });
+
+            const timeElapsed = computed(() => {
+                if (gameStatus.value === 'idle') return 0;
+                return Math.max(0, Math.floor((nowTime.value - startTime.value) / 1000));
+            });
+
+            const remainingMines = computed(() => {
+                if(isEditorMode.value) return grid.value.filter(c => c.isFixedMine).length; 
+                const flagged = grid.value.filter(c => c.isFlagged).length;
+                return Math.max(0, totalMines.value - flagged);
+            });
+            
+            const isPlaying = computed(() => gameStatus.value === 'playing');
+            const hasFixedMines = computed(() => grid.value.some(c => c.isFixedMine));
+
+            const boardStyles = computed(() => ({
+                gridTemplateColumns: `repeat(${cols.value}, ${GRID_SIZE}px)`,
+                width: `${cols.value * GRID_SIZE}px`,
+                height: `${rows.value * GRID_SIZE}px`,
+                '--bg-covered': imageUrls.covered ? `url(${imageUrls.covered})` : 'none',
+                '--bg-uncovered': imageUrls.uncovered ? `url(${imageUrls.uncovered})` : 'none',
+                '--board-w': `${cols.value * GRID_SIZE}px`,
+                '--board-h': `${rows.value * GRID_SIZE}px`,
+                '--uncovered-opacity': gameStatus.value === 'won' ? 1 : 0.6
+            }));
+
+            const getCellPosStyle = (cell) => ({
+                backgroundPosition: `-${cell.col * GRID_SIZE}px -${cell.row * GRID_SIZE}px`
+            });
+
+            const getCellClass = (cell) => {
+                const isWon = gameStatus.value === 'won';
+                const isLost = gameStatus.value === 'lost';
+                if (cell.isExploded) return ['exploded'];
+                if (cell.isWrongFlag) return ['wrong-flag'];
+                const classes = [];
+                if (cell.isOpen) {
+                    if (isLost && cell.isMine && !cell.isExploded) classes.push('covered');
+                    else classes.push('opened');
+                } else {
+                    classes.push('covered');
+                }
+                if (imageUrls.uncovered) classes.push('has-uncovered-img');
+                if (isWon) classes.push('show-uncovered');
+                return classes;
+            };
+
+            const initGame = (preserveFixed = false) => {
+                stopTimer();
+                gameStatus.value = 'idle';
+                nowTime.value = startTime.value = Date.now();
+                ignoreInput.value = false;
+
+                let r, c, m;
+                if (currentDifficulty.value === 'custom') {
+                    r = customConfig.rows; c = customConfig.cols; m = customConfig.mines;
+                } else if (currentDifficulty.value === 'medium') {
+                    r = 16; c = 16; m = 40;
+                } else if (currentDifficulty.value === 'hard') {
+                    r = 16; c = 30; m = 99;
+                } else {
+                    r = 9; c = 9; m = 10;
+                }
+                
+                rows.value = r; cols.value = c; totalMines.value = m;
+
+                if (!preserveFixed) {
+                    const newGrid = [];
+                    for (let i = 0; i < r * c; i++) {
+                        newGrid.push({
+                            id: i, row: Math.floor(i / c), col: i % c,
+                            isMine: false, isOpen: false, isFlagged: false, adjacentMines: 0, isFixedMine: false,
+                            isExploded: false, isWrongFlag: false
+                        });
+                    }
+                    grid.value = newGrid;
+                } else {
+                    grid.value.forEach(cell => {
+                        cell.isOpen = false; cell.isFlagged = false; cell.isMine = cell.isFixedMine; 
+                        cell.adjacentMines = 0; cell.isExploded = false; cell.isWrongFlag = false;
+                    });
+                }
+            };
+
+            // --- Core Logic Functions ---
+
+            // Previously named doToggleEditor, now consolidated logic
+            const toggleEditorMode = () => {
+                isEditorMode.value = !isEditorMode.value;
+                if(isEditorMode.value) {
+                    gameStatus.value = 'idle';
+                    stopTimer();
+                    grid.value.forEach(c => { c.isOpen = false; c.isFlagged = false; });
+                } else {
+                    resetGame();
+                }
+            };
+
+            // Previously named doChangeDifficulty, now consolidated logic
+            const changeDifficulty = () => {
+                isEditorMode.value = false;
+                grid.value.forEach(c => c.isFixedMine = false);
+                resetGame();
+            };
+
+            // Previously named doApplyCustomConfig, now consolidated logic
+            const applyCustomConfig = () => {
+                let { rows: r, cols: c, mines: m } = customConfig;
+                if (r < 9) r = 9; if (c < 9) c = 9;
+                if (r * c > 1000) return alert("总格数不能超过1000");
+                if (Math.min(r, c) < Math.max(r, c) / 3) return alert("短边长度不能短于长边的三分之一");
+                const maxM = Math.floor(r * c * 0.928);
+                if (m < 10) m = 10; if (m > maxM) m = maxM;
+                customConfig.rows = r; customConfig.cols = c; customConfig.mines = m;
+                resetGame();
+            };
+
+            // --- Helper for cleanup logic ---
+            const performFullCleanup = () => {
+                grid.value.forEach(c => c.isFixedMine = false);
+                
+                if (imageUrls.covered) URL.revokeObjectURL(imageUrls.covered);
+                if (imageUrls.uncovered) URL.revokeObjectURL(imageUrls.uncovered);
+                imageUrls.covered = null;
+                imageUrls.uncovered = null;
+                imageFiles.covered = null;
+                imageFiles.uncovered = null;
+            };
+
+            // --- Modal Logic ---
+
+            const confirmAction = () => {
+                performFullCleanup(); // Reused helper
+                
+                if (pendingAction.value) pendingAction.value();
+                showConfirmModal.value = false;
+                pendingAction.value = null;
+                previousDifficulty.value = currentDifficulty.value; 
+            };
+
+            const cancelAction = () => {
+                showConfirmModal.value = false;
+                pendingAction.value = null;
+                currentDifficulty.value = previousDifficulty.value;
+            };
+
+            // --- Handlers with Interception ---
+
+            const handleToggleEditor = () => {
+                if (hasFixedMines.value && !isEditorMode.value) {
+                    pendingAction.value = () => toggleEditorMode();
+                    showConfirmModal.value = true;
+                } else {
+                    toggleEditorMode();
+                }
+            };
+
+            const handleChangeDifficulty = () => {
+                if (hasFixedMines.value) {
+                    pendingAction.value = () => changeDifficulty();
+                    showConfirmModal.value = true;
+                } else {
+                    previousDifficulty.value = currentDifficulty.value;
+                    changeDifficulty();
+                }
+            };
+
+            const handleApplyCustom = () => {
+                if (hasFixedMines.value) {
+                    pendingAction.value = () => applyCustomConfig();
+                    showConfirmModal.value = true;
+                } else {
+                    applyCustomConfig();
+                }
+            };
+
+            // --- Existing Logic ---
+
+            const placeMines = (excludeIndex) => {
+                let minesNeeded = totalMines.value;
+                const fixedCount = grid.value.filter(c => c.isFixedMine).length;
+                if (fixedCount >= minesNeeded) { calculateAdjacents(); return; }
+                let minesToPlace = minesNeeded - fixedCount;
+                const available = grid.value.filter(c => !c.isMine && c.id !== excludeIndex).map(c => c.id);
+                for (let i = available.length - 1; i > 0; i--) {
+                    const j = Math.floor(Math.random() * (i + 1));
+                    [available[i], available[j]] = [available[j], available[i]];
+                }
+                for (let i = 0; i < minesToPlace && i < available.length; i++) {
+                    grid.value[available[i]].isMine = true;
+                }
+                calculateAdjacents();
+            };
+
+            const calculateAdjacents = () => {
+                const directions = [[-1, -1], [-1, 0], [-1, 1], [0, -1], [0, 1], [1, -1], [1, 0], [1, 1]];
+                for (let cell of grid.value) {
+                    if (cell.isMine) continue;
+                    let count = 0;
+                    for (let [dr, dc] of directions) {
+                        const r = cell.row + dr; const c = cell.col + dc;
+                        if (r >= 0 && r < rows.value && c >= 0 && c < cols.value) {
+                            if (grid.value[r * cols.value + c].isMine) count++;
+                        }
+                    }
+                    cell.adjacentMines = count;
+                }
+            };
+            
+            const checkChord = (cell, e) => {
+                if (e.buttons === 3) {
+                    performChord(cell);
+                    ignoreInput.value = true;
+                    setTimeout(() => { ignoreInput.value = false; }, 300);
+                }
+            };
+
+            const performChord = (cell) => {
+                if (!cell.isOpen || cell.adjacentMines === 0) return;
+                const directions = [[-1, -1], [-1, 0], [-1, 1], [0, -1], [0, 1], [1, -1], [1, 0], [1, 1]];
+                let neighbors = [];
+                let flagCount = 0;
+                for (let [dr, dc] of directions) {
+                    const r = cell.row + dr; const c = cell.col + dc;
+                    if (r >= 0 && r < rows.value && c >= 0 && c < cols.value) {
+                        const n = grid.value[r * cols.value + c];
+                        neighbors.push(n);
+                        if (n.isFlagged) flagCount++;
+                    }
+                }
+                
+                if (flagCount === cell.adjacentMines) {
+                    const willExplode = neighbors.some(n => !n.isOpen && !n.isFlagged && n.isMine);
+                    if (willExplode) {
+                        neighbors.forEach(n => { if (n.isFlagged && !n.isMine) n.isWrongFlag = true; });
+                        neighbors.forEach(n => {
+                            if (!n.isOpen && !n.isFlagged) {
+                                if (n.isMine) n.isExploded = true; 
+                                openCell(n); 
+                            }
+                        });
+                    } else if (flagCount > cell.adjacentMines) {
+                        neighbors.forEach(n => { if (n.isFlagged && !n.isMine) n.isWrongFlag = true; });
+                        gameOver(false);
+                    } else {
+                        neighbors.forEach(n => { if (!n.isOpen && !n.isFlagged) openCell(n); });
+                    }
+                }
+            };
+
+            const handleLeftClick = (cell) => {
+                if (ignoreInput.value) return;
+                if (isEditorMode.value) { cell.isFixedMine = !cell.isFixedMine; cell.isMine = cell.isFixedMine; return; }
+                if (gameStatus.value === 'lost' || gameStatus.value === 'won' || cell.isFlagged) return;
+                if (gameStatus.value === 'idle') {
+                    gameStatus.value = 'playing';
+                    startTime.value = Date.now();
+                    startTimer();
+                    placeMines(cell.id);
+                }
+                if (cell.isOpen) return;
+                if (cell.isMine) { cell.isExploded = true; gameOver(false); return; }
+                openCell(cell);
+            };
+
+            const handleRightClick = (cell) => {
+                if (ignoreInput.value) return;
+                if (isEditorMode.value) return;
+                if (gameStatus.value !== 'playing' && gameStatus.value !== 'idle') return;
+                if (cell.isOpen) return;
+                cell.isFlagged = !cell.isFlagged;
+            };
+
+            const openCell = (cell) => {
+                if (cell.isOpen || cell.isFlagged) return;
+                cell.isOpen = true;
+                if (cell.isMine) { gameOver(false); return; }
+                if (cell.adjacentMines === 0) {
+                    const directions = [[-1, -1], [-1, 0], [-1, 1], [0, -1], [0, 1], [1, -1], [1, 0], [1, 1]];
+                    for (let [dr, dc] of directions) {
+                        const r = cell.row + dr; const c = cell.col + dc;
+                        if (r >= 0 && r < rows.value && c >= 0 && c < cols.value) openCell(grid.value[r * cols.value + c]);
+                    }
+                }
+                checkWin();
+            };
+
+            const checkWin = () => {
+                if (grid.value.filter(c => !c.isMine).every(c => c.isOpen)) gameOver(true);
+            };
+
+            const gameOver = (win) => {
+                gameStatus.value = win ? 'won' : 'lost';
+                stopTimer();
+                nowTime.value = Date.now();
+                if (!win) grid.value.forEach(c => { if (c.isMine) c.isOpen = true; });
+            };
+
+            const startTimer = () => {
+                nowTime.value = Date.now();
+                timerInterval.value = setInterval(() => { nowTime.value = Date.now(); }, 1000);
+            };
+            const stopTimer = () => { if (timerInterval.value) clearInterval(timerInterval.value); };
+            const resetGame = () => { const hasFixed = grid.value.some(c => c.isFixedMine); initGame(hasFixed); };
+            
+            const handleImageUpload = (type, event) => {
+                const file = event.target.files[0];
+                if (!file) return;
+                if (imageUrls[type]) URL.revokeObjectURL(imageUrls[type]);
+                imageUrls[type] = URL.createObjectURL(file);
+                imageFiles[type] = file;
+                event.target.value = '';
+            };
+
+            const clearSkin = (type) => {
+                if (imageUrls[type]) URL.revokeObjectURL(imageUrls[type]);
+                imageUrls[type] = null;
+                imageFiles[type] = null;
+            };
+
+            const clearPuzzle = () => {
+                performFullCleanup();
+                resetGame();
+            };
+
+            const saveImage = (type) => {
+                if (imageFiles[type]) {
+                    saveAs(imageFiles[type], type === 'covered' ? 'minesweeper_covered_bg.png' : 'minesweeper_uncovered_bg.png');
+                }
+            };
+
+            // Removed exportSkin since it's no longer needed in the UI
+            // But if we want to keep the helper, we can leave packAndDownload as is, just not expose exportSkin.
+            const packAndDownload = async (isPuzzle) => {
+                const files = {};
+                const bgConfig = { 
+                    hasCovered: !!imageFiles.covered, 
+                    hasUncovered: !!imageFiles.uncovered 
+                };
+                files["bg-config.json"] = fflate.strToU8(JSON.stringify(bgConfig));
+
+                if (isPuzzle) {
+                    const fixedMines = grid.value
+                        .filter(c => c.isFixedMine)
+                        .map(c => ({ r: c.row, c: c.col }));
+                    const puzzleConfig = {
+                        rows: rows.value,
+                        cols: cols.value,
+                        totalMines: totalMines.value,
+                        fixedMines: fixedMines
+                    };
+                    files["quiz-config.json"] = fflate.strToU8(JSON.stringify(puzzleConfig));
+                }
+
+                if (imageFiles.covered) {
+                    files["covered.png"] = new Uint8Array(await imageFiles.covered.arrayBuffer());
+                }
+                if (imageFiles.uncovered) {
+                    files["uncovered.png"] = new Uint8Array(await imageFiles.uncovered.arrayBuffer());
+                }
+
+                fflate.zip(files, { password: SECRET_PASS, level: 6 }, (err, data) => {
+                    if (err) { alert("压缩失败: " + err); return; }
+                    const ext = isPuzzle ? ".swpr" : ".swpb";
+                    const blob = new Blob([data], { type: "application/zip" });
+                    saveAs(blob, "minesweeper_data" + ext);
+                });
+            };
+
+            const unpackAndLoad = async (file, isPuzzle) => {
+                try {
+                    const buffer = await file.arrayBuffer();
+                    const uint8 = new Uint8Array(buffer);
+                    fflate.unzip(uint8, { password: SECRET_PASS }, (err, unzipped) => {
+                        if (err) { console.error(err); alert("导入失败：密码错误或文件格式不兼容"); return; }
+                        try {
+                            if (!unzipped["bg-config.json"]) throw new Error("缺少配置文件");
+                            const bgConfig = JSON.parse(fflate.strFromU8(unzipped["bg-config.json"]));
+                            
+                            const loadImg = (key, filename) => {
+                                if (bgConfig[key] && unzipped[filename]) {
+                                    const blob = new Blob([unzipped[filename]], { type: "image/png" });
+                                    if (imageUrls[key === 'hasCovered' ? 'covered' : 'uncovered']) {
+                                        URL.revokeObjectURL(imageUrls[key === 'hasCovered' ? 'covered' : 'uncovered']);
+                                    }
+                                    const url = URL.createObjectURL(blob);
+                                    if (key === 'hasCovered') { imageUrls.covered = url; imageFiles.covered = blob; } 
+                                    else { imageUrls.uncovered = url; imageFiles.uncovered = blob; }
+                                }
+                            };
+                            loadImg('hasCovered', 'covered.png');
+                            loadImg('hasUncovered', 'uncovered.png');
+
+                            if (isPuzzle) {
+                                if (!unzipped["quiz-config.json"]) throw new Error("缺少谜题文件");
+                                const quizConfig = JSON.parse(fflate.strFromU8(unzipped["quiz-config.json"]));
+                                
+                                currentDifficulty.value = 'custom';
+                                previousDifficulty.value = 'custom'; // Ensure cancel rollback works
+                                
+                                customConfig.rows = quizConfig.rows;
+                                customConfig.cols = quizConfig.cols;
+                                customConfig.mines = quizConfig.totalMines;
+                                applyCustomConfig(); 
+                                
+                                quizConfig.fixedMines.forEach(pos => {
+                                    const idx = pos.r * cols.value + pos.c;
+                                    if (grid.value[idx]) grid.value[idx].isFixedMine = true;
+                                });
+                                
+                                isEditorMode.value = false;
+                                resetGame(); 
+                                
+                                alert("谜题导入成功！");
+                            } else {
+                                alert("皮肤导入成功！");
+                            }
+                            gameStatus.value = 'idle';
+                        } catch (e) { console.error(e); alert("数据解析失败: " + e.message); }
+                    });
+                } catch (e) { console.error(e); alert("文件读取失败: " + e.message); }
+            };
+
+            // Only exportPuzzle needed in UI
+            const exportPuzzle = () => packAndDownload(true);
+            const importPuzzle = (e) => { 
+                if (e.target.files[0]) {
+                    unpackAndLoad(e.target.files[0], true);
+                    e.target.value = ''; // Reset input
+                }
+            };
+
+            onMounted(() => { initGame(); });
+            onUnmounted(() => {
+                if (imageUrls.covered) URL.revokeObjectURL(imageUrls.covered);
+                if (imageUrls.uncovered) URL.revokeObjectURL(imageUrls.uncovered);
+            });
+
+            return {
+                currentDifficulty, customConfig, rows, cols, grid, gameStatus, isEditorMode,
+                imageUrls, isPlaying, remainingMines, timeElapsed, hasFixedMines,
+                showConfirmModal, confirmAction, cancelAction,
+                handleChangeDifficulty, handleApplyCustom, handleToggleEditor,
+                resetGame, handleLeftClick, handleRightClick, 
+                getCellClass, getCellPosStyle, boardStyles, handleImageUpload, exportPuzzle, importPuzzle, checkChord,
+                clearSkin, clearPuzzle, saveImage
+            };
+        }
+    }).mount('#app');
+</script>
+</body>
+</html>
