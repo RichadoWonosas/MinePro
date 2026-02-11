@@ -3,7 +3,7 @@
 
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <title>MinePro</title>
 
     <!-- Tailwind CSS -->
@@ -26,6 +26,8 @@
             color: #e5e7eb;
             background-image: radial-gradient(#1f2937 1px, transparent 1px);
             background-size: 20px 20px;
+            overscroll-behavior: none;
+            /* 防止移动端下拉刷新干扰 */
         }
 
         .no-context-menu {
@@ -72,9 +74,7 @@
 
         /* 状态：未点开 */
         .cell.covered {
-            /* 移除直接的背景图，改为由伪元素处理透明度 */
             background-repeat: no-repeat;
-            /* 阴影保留在父元素，增加立体感覆盖在图片之上 */
             box-shadow: inset 2px 2px 0px rgba(255, 255, 255, 0.4), inset -2px -2px 0px rgba(0, 0, 0, 0.4);
             border: none;
         }
@@ -124,17 +124,14 @@
             background-size: var(--board-w) var(--board-h);
             background-repeat: no-repeat;
             background-position: inherit;
-            /* 继承父元素的 background-position */
             transition: opacity 0.5s ease;
         }
 
-        /* 题面图片 (Covered) - 60% 不透明度 */
         .cell.has-covered-img.covered::before {
             background-image: var(--bg-covered);
-            opacity: 0.5;
+            opacity: 0.6;
         }
 
-        /* 谜底图片 (Uncovered) - 透明度由变量控制 */
         .cell.has-uncovered-img.opened::before,
         .cell.has-uncovered-img.show-uncovered::before {
             background-image: var(--bg-uncovered);
@@ -217,12 +214,35 @@
         .modal-leave-to .modal-content {
             transform: scale(0.95);
         }
+
+        /* 拖拽区域动画 */
+        .fade-enter-active,
+        .fade-leave-active {
+            transition: opacity 0.3s ease;
+        }
+
+        .fade-enter-from,
+        .fade-leave-to {
+            opacity: 0;
+        }
     </style>
 </head>
 
-<body>
+<body @dragover.prevent="onDragOver" @dragleave.prevent="onDragLeave" @drop.prevent="onDrop">
 
     <div id="app" class="min-h-screen flex flex-col p-4 relative">
+
+        <!-- 拖拽导入区域 (优化 3) -->
+        <transition name="fade">
+            <div v-if="isDragging"
+                class="fixed bottom-0 left-0 w-full h-1/4 z-50 p-4 bg-gray-900/90 backdrop-blur border-t-4 border-dashed border-blue-500 flex items-center justify-center">
+                <div class="text-blue-400 text-2xl font-bold animate-pulse pointer-events-none">
+                    📥 拖拽读取谜题文件
+                </div>
+                <!-- 覆盖整个区域的隐形遮罩，确保 drop 事件触发 -->
+                <div class="absolute inset-0" @drop.prevent="onDropFile" @dragover.prevent></div>
+            </div>
+        </transition>
 
         <!-- 确认模态框 -->
         <transition name="modal">
@@ -409,8 +429,9 @@
                             class="text-red-400 font-bold">固定雷</span>。<br>配置完成后点击左侧“导出谜题”分享给好友。</div>
                 </div>
 
-                <div
-                    class="flex flex-col items-center bg-gray-800/80 p-8 rounded-2xl border border-gray-700 shadow-2xl backdrop-blur-sm">
+                <!-- 优化 1: 整个游戏面板容器添加 select-none 和 contextmenu 屏蔽 -->
+                <div class="flex flex-col items-center bg-gray-800/80 p-8 rounded-2xl border border-gray-700 shadow-2xl backdrop-blur-sm select-none no-context-menu"
+                    @contextmenu.prevent>
 
                     <div
                         class="bg-gray-900 p-3 rounded-xl shadow-[inset_0_2px_4px_rgba(0,0,0,0.6)] border-b-2 border-r-2 border-white/10 border-t-2 border-l-2 border-black/30 mb-6 flex items-center justify-between gap-8 min-w-[300px]">
@@ -445,16 +466,16 @@
                         💥 游戏结束!
                     </div>
 
-                    <div class="game-board no-context-menu" @contextmenu.prevent :style="boardStyles">
+                    <!-- 优化 2: 网格添加 touchstart 监听以检测移动端 -->
+                    <div class="game-board" @touchstart="onTouchStart" :style="boardStyles">
                         <div v-for="(cell, index) in grid" :key="index" class="cell" :class="getCellClass(cell)"
                             :style="getCellPosStyle(cell)" @mousedown="checkChord(cell, $event)"
-                            @click="handleLeftClick(cell)" @contextmenu.prevent="handleRightClick(cell)">
+                            @click="handleLeftClick(cell)" @contextmenu.prevent="handleRightClick(cell, $event)">
                             <span v-if="isEditorMode && cell.isFixedMine" class="text-red-500 text-xs">🔴</span>
 
                             <template v-else>
                                 <span v-if="cell.isFlagged && !cell.isOpen"
                                     class="filter drop-shadow-md text-sm">🚩</span>
-                                <!-- NEW: Show unflagged mines when won -->
                                 <span v-else-if="gameStatus === 'won' && cell.isMine && !cell.isFlagged"
                                     class="mine">💣</span>
 
@@ -513,6 +534,12 @@
                 const showConfirmModal = ref(false);
                 const pendingAction = ref(null);
 
+                // Drag & Drop State
+                const isDragging = ref(false);
+
+                // Touch State (Optimization 2)
+                const isTouchMode = ref(false);
+
                 const imageUrls = reactive({ covered: null, uncovered: null });
                 const imageFiles = reactive({ covered: null, uncovered: null });
 
@@ -538,7 +565,7 @@
                     '--bg-uncovered': imageUrls.uncovered ? `url(${imageUrls.uncovered})` : 'none',
                     '--board-w': `${cols.value * GRID_SIZE}px`,
                     '--board-h': `${rows.value * GRID_SIZE}px`,
-                    '--uncovered-opacity': gameStatus.value === 'won' ? 1 : 0.36
+                    '--uncovered-opacity': gameStatus.value === 'won' ? 1 : 0.4
                 }));
 
                 const getCellPosStyle = (cell) => ({
@@ -558,7 +585,6 @@
                         classes.push('covered');
                     }
 
-                    // NEW: Logic for opacity images
                     if (imageUrls.covered) classes.push('has-covered-img');
                     if (imageUrls.uncovered) classes.push('has-uncovered-img');
                     if (isWon) classes.push('show-uncovered');
@@ -602,9 +628,34 @@
                     }
                 };
 
+                // --- Drag & Drop Logic (Optimization 3) ---
+                const onDragOver = (e) => {
+                    isDragging.value = true;
+                };
+                const onDragLeave = (e) => {
+                    // simple check: if leaving to 'null' (outside window)
+                    if (e.clientX === 0 && e.clientY === 0) {
+                        isDragging.value = false;
+                    }
+                };
+                const onDrop = (e) => {
+                    isDragging.value = false;
+                };
+                const onDropFile = (e) => {
+                    isDragging.value = false;
+                    const files = e.dataTransfer.files;
+                    if (files.length > 0) {
+                        unpackAndLoad(files[0], true); // Attempt to load as puzzle by default
+                    }
+                };
+
+                // --- Touch Logic (Optimization 2) ---
+                const onTouchStart = () => {
+                    isTouchMode.value = true;
+                };
+
                 // --- Core Logic Functions ---
 
-                // Previously named doToggleEditor, now consolidated logic
                 const toggleEditorMode = () => {
                     isEditorMode.value = !isEditorMode.value;
                     if (isEditorMode.value) {
@@ -616,14 +667,12 @@
                     }
                 };
 
-                // Previously named doChangeDifficulty, now consolidated logic
                 const changeDifficulty = () => {
                     isEditorMode.value = false;
                     grid.value.forEach(c => c.isFixedMine = false);
                     resetGame();
                 };
 
-                // Previously named doApplyCustomConfig, now consolidated logic
                 const applyCustomConfig = () => {
                     let { rows: r, cols: c, mines: m } = customConfig;
                     if (r < 9) r = 9; if (c < 9) c = 9;
@@ -635,7 +684,6 @@
                     resetGame();
                 };
 
-                // --- Helper for cleanup logic ---
                 const performFullCleanup = () => {
                     grid.value.forEach(c => c.isFixedMine = false);
 
@@ -647,11 +695,8 @@
                     imageFiles.uncovered = null;
                 };
 
-                // --- Modal Logic ---
-
                 const confirmAction = () => {
-                    performFullCleanup(); // Reused helper
-
+                    performFullCleanup();
                     if (pendingAction.value) pendingAction.value();
                     showConfirmModal.value = false;
                     pendingAction.value = null;
@@ -663,8 +708,6 @@
                     pendingAction.value = null;
                     currentDifficulty.value = previousDifficulty.value;
                 };
-
-                // --- Handlers with Interception ---
 
                 const handleToggleEditor = () => {
                     if (hasFixedMines.value && !isEditorMode.value) {
@@ -693,8 +736,6 @@
                         applyCustomConfig();
                     }
                 };
-
-                // --- Existing Logic ---
 
                 const placeMines = (excludeIndex) => {
                     let minesNeeded = totalMines.value;
@@ -783,8 +824,16 @@
                     openCell(cell);
                 };
 
-                const handleRightClick = (cell) => {
+                const handleRightClick = (cell, e) => {
                     if (ignoreInput.value) return;
+
+                    // 优化 2: 移动端长按适配
+                    // 如果是移动端触屏，且对已打开的格子长按(触发右键)，则视为 Chord
+                    if (isTouchMode.value && cell.isOpen) {
+                        performChord(cell);
+                        return;
+                    }
+
                     if (isEditorMode.value) return;
                     if (gameStatus.value !== 'playing' && gameStatus.value !== 'idle') return;
                     if (cell.isOpen) return;
@@ -849,8 +898,6 @@
                     }
                 };
 
-                // Removed exportSkin since it's no longer needed in the UI
-                // But if we want to keep the helper, we can leave packAndDownload as is, just not expose exportSkin.
                 const packAndDownload = async (isPuzzle) => {
                     const files = {};
                     const bgConfig = {
@@ -941,7 +988,6 @@
                     } catch (e) { console.error(e); alert("文件读取失败: " + e.message); }
                 };
 
-                // Only exportPuzzle needed in UI
                 const exportPuzzle = () => packAndDownload(true);
                 const importPuzzle = (e) => {
                     if (e.target.files[0]) {
@@ -959,11 +1005,11 @@
                 return {
                     currentDifficulty, customConfig, rows, cols, grid, gameStatus, isEditorMode,
                     imageUrls, isPlaying, remainingMines, timeElapsed, hasFixedMines,
-                    showConfirmModal, confirmAction, cancelAction,
+                    showConfirmModal, confirmAction, cancelAction, isDragging,
                     handleChangeDifficulty, handleApplyCustom, handleToggleEditor,
                     resetGame, handleLeftClick, handleRightClick,
                     getCellClass, getCellPosStyle, boardStyles, handleImageUpload, exportPuzzle, importPuzzle, checkChord,
-                    clearSkin, clearPuzzle, saveImage
+                    clearSkin, clearPuzzle, saveImage, onDragOver, onDragLeave, onDrop, onDropFile, onTouchStart
                 };
             }
         }).mount('#app');
